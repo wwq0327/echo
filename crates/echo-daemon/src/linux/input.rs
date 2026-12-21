@@ -204,7 +204,11 @@ impl InputTracker {
     }
 
     /// 当前所有输入设备的 fd（给主循环 `poll` 用）。
-    pub fn fds(&self) -> Vec<RawFd> {
+    ///
+    /// 在构建 `poll(2)` 集合前先剔除已标记 `dead` 的设备，避免已断开的 fd 继续
+    /// 以 `POLLHUP/POLLERR` 触发主循环空转；同时保证返回列表的下标与 `devices` 一致。
+    pub fn fds(&mut self) -> Vec<RawFd> {
+        self.devices.retain(|d| !d.dead);
         self.devices.iter().map(|d| d.file.as_raw_fd()).collect()
     }
 
@@ -548,5 +552,37 @@ mod tests {
     #[test]
     fn event_struct_layout_is_24_bytes() {
         assert_eq!(std::mem::size_of::<InputEvent>(), 24);
+    }
+
+    #[test]
+    fn fds_prunes_dead_devices_before_poll() {
+        let make = |dead| Device {
+            file: File::open("/dev/null").unwrap(),
+            path: PathBuf::new(),
+            keyboard: false,
+            mouse: false,
+            pending: Vec::new(),
+            dead,
+        };
+        let mut tracker = InputTracker {
+            keys: KeyState::default(),
+            devices: vec![make(false), make(true), make(false)],
+            pending_dx: 0.0,
+            pending_dy: 0.0,
+            perm_warned: false,
+            last_scan: 0,
+            last_open_failed: false,
+        };
+        let fds = tracker.fds();
+        assert_eq!(fds.len(), 2, "dead 设备不应进入 poll 集合");
+        assert_eq!(tracker.device_count(), 2, "dead 设备应在构建 fd 列表时被移除");
+        assert_eq!(
+            fds,
+            tracker
+                .devices
+                .iter()
+                .map(|d| d.file.as_raw_fd())
+                .collect::<Vec<_>>()
+        );
     }
 }
