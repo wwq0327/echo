@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Echo
+Name[zh_CN]=Echo
+GenericName=Digital Life Tracker
+GenericName[zh_CN]=数字生活记录
+Comment=Record how you spend your days on the computer
+Comment[zh_CN]=记录你在电脑上度过的每一天
+Exec=echo-ui %U
+TryExec=echo-ui
+Icon=echo
+Terminal=false
+Categories=Utility;
+Keywords=time;tracker;focus;productivity;screen;统计;专注;时间;
+StartupNotify=true
+StartupWMClass=echo
+MimeType=x-scheme-handler/echo;

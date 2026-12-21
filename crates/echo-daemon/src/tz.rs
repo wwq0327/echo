@@ -78,6 +78,9 @@ fn from_filetime(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
 
+/// 平台时区实现（与 Linux 版 `crate::tz::PlatformTz` 对齐）。
+pub type PlatformTz = Win32Tz;
+
 #[cfg(test)]
 mod tests {
     use super::*;

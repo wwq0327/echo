@@ -1,0 +1,7 @@
+{
+  "uuid": "echo-focus@local",
+  "name": "Echo Focus",
+  "description": "向 Echo 提供当前焦点窗口的应用 ID、PID 和全屏状态（不包含窗口标题）。",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 1
+}

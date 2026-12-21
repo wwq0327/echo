@@ -145,10 +145,8 @@ fn setup_developer(ui: &AppWindow, ctx: &Rc<AppCtx>, state: &Rc<State>) {
         };
         let message = match dir {
             Ok(path) if path.is_dir() => {
-                match std::process::Command::new("explorer.exe").arg(path).spawn() {
-                    Ok(_) => "",
-                    Err(_) => "无法打开资源管理器",
-                }
+                crate::window::open_dir(&path);
+                ""
             }
             _ => "目录不存在或无法访问",
         };
@@ -421,7 +419,7 @@ fn setup_privacy(ui: &AppWindow, ctx: &Rc<AppCtx>, state: &Rc<State>) {
     let s = state.clone();
     data.on_open_export_dir(move || {
         if let Some(dir) = s.export_dir.borrow().as_ref() {
-            let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+            crate::window::open_dir(dir);
         }
     });
 
@@ -622,8 +620,84 @@ fn refresh_autostart(ui: &AppWindow) {
 
 // ---------------------------------------------------------------- 通用：开机启动
 
-/// 开机启动：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的值 `Echo`，
+/// 开机启动（Linux）：`~/.config/autostart/echo-daemon.desktop`（XDG Autostart）。
+#[cfg(target_os = "linux")]
+mod autostart {
+    use std::io;
+    use std::path::PathBuf;
+
+    use crate::DAEMON_BIN;
+
+    fn daemon_bin() -> Option<PathBuf> {
+        crate::window::sibling_exe(DAEMON_BIN)
+    }
+
+    fn desktop_path() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(dir).join("autostart/echo-daemon.desktop"));
+        }
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join(".config/autostart/echo-daemon.desktop"))
+    }
+
+    /// 与 echo-ui 同目录的 echo-daemon。
+    pub fn daemon_path() -> Option<PathBuf> {
+        daemon_bin()
+    }
+
+    pub fn is_enabled() -> bool {
+        desktop_path().is_some_and(|p| p.is_file())
+    }
+
+    pub fn set(on: bool) -> io::Result<()> {
+        let path = desktop_path()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到用户配置目录"))?;
+        if !on {
+            match std::fs::remove_file(&path) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        let bin = daemon_bin()
+            .filter(|p| p.exists())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("没有找到 {DAEMON_BIN}")))?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let exec = quote_exec(&bin.to_string_lossy());
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName=Echo\nComment=Echo 后台记录程序\nExec={exec}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        );
+        std::fs::write(&path, text)
+    }
+
+    /// Desktop Entry 规范：含空格或特殊字符时用双引号包起来，并转义引号 / 反斜杠。
+    fn quote_exec(s: &str) -> String {
+        let needs_quote = s
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '>' | '<' | '~' | '|' | '&' | ';' | '$' | '*' | '?' | '#' | '(' | ')' | '`'));
+        if !needs_quote {
+            return s.to_string();
+        }
+        let mut out = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '"' | '`' | '$' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                _ => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+}
+
+/// 开机启动（Windows）：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的值 `Echo`，
 /// 值为带引号的 `EchoDaemon.exe` 完整路径（与安装脚本写入的格式一致）。
+#[cfg(windows)]
 mod autostart {
     use std::io;
     use std::path::PathBuf;
@@ -640,8 +714,7 @@ mod autostart {
 
     /// 与 Echo.exe 同目录的 EchoDaemon.exe。
     pub fn daemon_path() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.join("EchoDaemon.exe"))
+        crate::window::sibling_exe("EchoDaemon.exe")
     }
 
     pub fn is_enabled() -> bool {
@@ -696,7 +769,28 @@ mod autostart {
 
 // ---------------------------------------------------------------- 选择文件夹
 
+/// Linux：用 zenity 的目录选择对话框。取消 / 没有 zenity 返回 `None`。
+#[cfg(target_os = "linux")]
+mod folder_picker {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    pub fn pick(_owner: Option<crate::window::HWND>, title: &str) -> Option<PathBuf> {
+        let out = Command::new("zenity")
+            .args(["--file-selection", "--directory"])
+            .arg(format!("--title={title}"))
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!s.is_empty()).then(|| PathBuf::from(s))
+    }
+}
+
 /// 系统的「浏览文件夹」对话框（`SHBrowseForFolderW`，新样式，可新建文件夹）。取消返回 `None`。
+#[cfg(windows)]
 mod folder_picker {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;

@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use echo_core::convert::lines::TimeOfDay;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
-use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 
 use super::sync_model;
 use crate::app::AppCtx;
@@ -121,7 +120,7 @@ use crate::clock::now_unix;
 /// 设了 `ECHO_NO_DAEMON`（演示数据、截图脚本）时不自动启动后台记录程序。
 fn auto_start_allowed() -> bool {
     std::env::var_os("ECHO_NO_DAEMON").is_none_or(|v| v.is_empty())
-        && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("EchoDaemon.exe").exists())
+        && std::env::current_exe().is_ok_and(|exe| exe.with_file_name(crate::DAEMON_BIN).exists())
 }
 
 /// 时段 → 波波的插画（与 `echo_core::convert` 的设定一致）。
@@ -138,11 +137,7 @@ fn pose(tod: TimeOfDay) -> BoboPose {
 
 /// 主窗口可见且没有最小化。
 pub(super) fn window_visible() -> bool {
-    match crate::window::hwnd() {
-        // SAFETY: 只读窗口状态，句柄失效时返回 0
-        Some(hwnd) => unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 },
-        None => false,
-    }
+    crate::window::window_visible()
 }
 
 impl HomeState {
@@ -175,10 +170,10 @@ impl HomeState {
 
     fn start_daemon(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let path = std::env::current_exe().map(|exe| exe.with_file_name("EchoDaemon.exe"));
+        let path = std::env::current_exe().map(|exe| exe.with_file_name(crate::DAEMON_BIN));
         match path.and_then(|p| std::process::Command::new(p).spawn()) {
             Ok(_) => {
-                echo_core::log_info!("主页：已启动 EchoDaemon.exe");
+                echo_core::log_info!("主页：已启动 {}", crate::DAEMON_BIN);
                 ui.global::<HomeData>().set_daemon_starting(true);
                 let weak = Rc::downgrade(self);
                 slint::Timer::single_shot(DAEMON_START_WAIT, move || {
@@ -187,7 +182,7 @@ impl HomeState {
                     }
                 });
             }
-            Err(e) => echo_core::log_error!("主页：启动 EchoDaemon.exe 失败：{e}"),
+            Err(e) => echo_core::log_error!("主页：启动 {} 失败：{e}", crate::DAEMON_BIN),
         }
     }
 

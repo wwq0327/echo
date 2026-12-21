@@ -159,9 +159,16 @@ export global Chrome {
     in-out property <bool> max-hover;
     in-out property <bool> max-pressed;
 
+    /// Linux 自绘无边框窗口时为 true：标题栏空白处可拖动，窗口四边有缩放热区
+    in-out property <bool> custom-frame;
+
     callback minimize();
     callback toggle-maximize();
     callback close();
+    /// 按下标题栏空白处：交给窗口系统开始拖动（winit drag_window）
+    callback start-drag();
+    /// 按下窗口边缘 / 角落：0=N 1=S 2=E 3=W 4=NE 5=NW 6=SE 7=SW
+    callback resize-window(int);
 }
 
 enum CaptionKind { minimize, maximize, close }
@@ -274,6 +281,18 @@ export component TitleBar inherits Rectangle {
     in property <string> detail;
     height: Theme.titlebar-height;
     background: Theme.bg-sidebar;
+
+    // Linux 无边框窗口：标题栏空白处可拖动 / 双击最大化（按钮在上面一层，不受影响）
+    if Chrome.custom-frame: TouchArea {
+        width: parent.width;
+        height: parent.height;
+        double-clicked => { Chrome.toggle-maximize(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && !Chrome.maximized) {
+                Chrome.start-drag();
+            }
+        }
+    }
 
     // 标志与导航图标共用中线，分隔线从内容区左缘开始。
     Rectangle {

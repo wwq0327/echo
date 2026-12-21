@@ -74,6 +74,9 @@ serde_json = "1.0.157"
 toml = "1.2.3"
 # 检查更新：校验下载的安装包（echo-ui）
 sha2 = "0.10.9"
+# Linux 桌面集成（D-Bus：通知 / 托盘 / MPRIS / logind / portal）。版本与 slint 已依赖的 zbus 一致
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+libc = "0.2.191"
 time = { version = "0.3.55", features = ["local-offset", "formatting", "macros"] }
 
 [workspace.lints.rust]

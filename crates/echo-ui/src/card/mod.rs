@@ -6,21 +6,20 @@
 //! - 打开主窗口 = 启动 `Echo.exe echo://open/<page>`（已运行时由它转发给已有实例，见 `crate::protocol`）。
 
 pub mod content;
+#[cfg(windows)]
+mod win;
+#[cfg(target_os = "linux")]
+#[path = "../linux/card_win.rs"]
 mod win;
 
 use std::cell::Cell;
-use std::ptr::null;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use echo_core::config::Config;
 use echo_core::ipc::uri::EchoUri;
 use slint::ComponentHandle;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
-use crate::window::wide;
 use crate::{CardWindow, Theme, fonts, theme};
 
 const MUTEX_NAME: &str = r"Local\Echo.UI.Card";
@@ -41,19 +40,11 @@ pub fn run_if_requested() -> Option<i32> {
         echo_core::log_warn!("无法识别的卡片参数：{:?}", &args[pos + 1..]);
         return Some(2);
     };
-    // 同一时刻只允许一张卡片
-    let name = wide(&echo_core::paths::instance_name(MUTEX_NAME));
-    // SAFETY: name 以 0 结尾
-    let mutex = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
-    // SAFETY: 紧跟在 CreateMutexW 之后读取
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    // 同一时刻只允许一张卡片（Windows 命名 Mutex / Linux flock）
+    let Some(_guard) = crate::single_instance::acquire_named(MUTEX_NAME) else {
         echo_core::log_info!("已有卡片在显示，跳过 {}", card_args.kind.as_arg());
-        if !mutex.is_null() {
-            // SAFETY: 句柄有效，只关闭一次
-            unsafe { CloseHandle(mutex) };
-        }
         return Some(0);
-    }
+    };
     let code = match run(&card_args) {
         Ok(()) => 0,
         Err(e) => {
@@ -61,10 +52,6 @@ pub fn run_if_requested() -> Option<i32> {
             1
         }
     };
-    if !mutex.is_null() {
-        // SAFETY: 同上
-        unsafe { CloseHandle(mutex) };
-    }
     Some(code)
 }
 
@@ -214,9 +201,14 @@ fn open_page(page: &str) {
         return;
     };
     let uri = EchoUri::Open { page: page.into() }.to_uri();
-    // 卡片刚收到点击，有权把前台让给新进程
+    // 卡片刚收到点击，有权把前台让给新进程（仅 Windows 需要）
+    #[cfg(windows)]
     // SAFETY: 无参数副作用
-    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+            windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+        );
+    }
     if let Err(e) = std::process::Command::new(exe).arg(uri).spawn() {
         echo_core::log_warn!("打开主窗口失败：{e}");
     }

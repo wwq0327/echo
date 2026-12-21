@@ -8,20 +8,27 @@ use echo_core::daytime;
 use echo_core::model::{AppId, SysEventKind, TimeRange};
 use echo_core::reminder::ritual::SessionEvent;
 use echo_core::{Db, stats};
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows_sys::Win32::System::Power::{
     HPOWERNOTIFY, RegisterPowerSettingNotification, RegisterSuspendResumeNotification,
     UnregisterPowerSettingNotification, UnregisterSuspendResumeNotification,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+#[cfg(windows)]
 use windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, GetForegroundWindow, KillTimer, SetCoalescableTimer,
 };
 
+#[cfg(windows)]
 use crate::foreground::Hook;
 use crate::input::InputTracker;
 use crate::pipe::PipeServer;
@@ -29,9 +36,15 @@ use crate::recorder::Recorder;
 use crate::scheduler::Scheduler;
 use crate::toast::Toaster;
 use crate::tray::{Tray, format_duration};
-use crate::tz::Win32Tz;
+use crate::tz::PlatformTz;
 use crate::win::now_unix;
-use crate::{appinfo, idle, input};
+use crate::{appinfo, idle};
+
+/// 平台相关的前台窗口句柄（Linux 是 GNOME 扩展报告的焦点快照）。
+#[cfg(windows)]
+pub type FgHandle = windows_sys::Win32::Foundation::HWND;
+#[cfg(target_os = "linux")]
+pub type FgHandle = crate::foreground::Handle;
 
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_UWP: usize = 2;
@@ -48,18 +61,19 @@ const UPDATE_FIRST_DELAY: i64 = 10 * 60;
 const UPDATE_EVERY: i64 = 6 * 3600;
 
 pub struct Daemon {
-    pub hwnd: HWND,
+    pub hwnd: FgHandle,
     pub own_pid: u32,
     pub db: Db,
     pub config: Config,
     pub config_path: PathBuf,
-    pub tz: daytime::ConfiguredTz<Win32Tz>,
+    pub tz: daytime::ConfiguredTz<PlatformTz>,
     pub rec: Recorder,
     pub input: InputTracker,
     /// 小写 exe 路径 → app_id（只缓存没被排除的应用）
     pub apps: HashMap<String, AppId>,
     pub tray: Tray,
     pub pipe: Option<PipeServer>,
+    #[cfg(windows)]
     pub hook: Option<Hook>,
     pub scheduler: Scheduler,
     pub toaster: Toaster,
@@ -67,11 +81,13 @@ pub struct Daemon {
     pub last_flush: Option<i64>,
     last_flush_try: i64,
     last_observed: i64,
+    #[cfg(windows)]
     display_notify: HPOWERNOTIFY,
+    #[cfg(windows)]
     suspend_notify: HPOWERNOTIFY,
     last_minute: i64,
     pub paused_until: Option<i64>,
-    pub last_fg: HWND,
+    pub last_fg: FgHandle,
     pub media_source: Option<idle::Source>,
     pub uwp_retries: u32,
     pub quitting: bool,
@@ -80,23 +96,25 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    pub fn new(hwnd: HWND, db: Db, config: Config, config_path: PathBuf) -> Self {
+    pub fn new(hwnd: FgHandle, db: Db, config: Config, config_path: PathBuf) -> Self {
         let now = now_unix();
+        let tray = Tray::new(hwnd.clone());
         Daemon {
             hwnd,
             own_pid: std::process::id(),
             db,
             rec: Recorder::new(config.day_start()),
             tz: daytime::ConfiguredTz {
-                system: Win32Tz::load(),
+                system: PlatformTz::load(),
                 fixed: config.record.time_zone().fixed,
             },
             config,
             config_path,
             input: InputTracker::default(),
             apps: HashMap::new(),
-            tray: Tray::new(hwnd),
+            tray,
             pipe: None,
+            #[cfg(windows)]
             hook: None,
             scheduler: Scheduler::default(),
             toaster: Toaster::default(),
@@ -104,11 +122,13 @@ impl Daemon {
             last_flush: None,
             last_flush_try: now,
             last_observed: now,
+            #[cfg(windows)]
             display_notify: 0,
+            #[cfg(windows)]
             suspend_notify: 0,
             last_minute: now / 60,
             paused_until: None,
-            last_fg: std::ptr::null_mut(),
+            last_fg: Default::default(),
             media_source: None,
             uwp_retries: 0,
             quitting: false,
@@ -120,36 +140,50 @@ impl Daemon {
     pub fn start(&mut self) {
         let now = now_unix();
         self.sync_app_filter();
-        let hwnd = self.hwnd;
-        if !input::register(hwnd) {
-            echo_core::log_error!("注册 Raw Input 失败");
-        }
-        self.hook = Hook::install(hwnd);
-        if self.hook.is_none() {
-            echo_core::log_error!("SetWinEventHook 失败");
-        }
-        unsafe {
-            WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
-            self.suspend_notify =
-                RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE);
-            self.display_notify = RegisterPowerSettingNotification(
-                hwnd,
-                &GUID_SESSION_DISPLAY_STATUS,
-                DEVICE_NOTIFY_WINDOW_HANDLE,
-            );
-            if self.display_notify == 0 {
-                echo_core::log_warn!("无法监听显示器电源状态，将依靠锁屏和空闲检测");
+        #[cfg(windows)]
+        {
+            let hwnd = self.hwnd;
+            if !input::register(hwnd) {
+                echo_core::log_error!("注册 Raw Input 失败");
             }
-            SetCoalescableTimer(hwnd, TIMER_TICK, TICK_MS, None, 1_000);
+            self.hook = Hook::install(hwnd);
+            if self.hook.is_none() {
+                echo_core::log_error!("SetWinEventHook 失败");
+            }
+            unsafe {
+                WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+                self.suspend_notify =
+                    RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE);
+                self.display_notify = RegisterPowerSettingNotification(
+                    hwnd,
+                    &GUID_SESSION_DISPLAY_STATUS,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                );
+                if self.display_notify == 0 {
+                    echo_core::log_warn!("无法监听显示器电源状态，将依靠锁屏和空闲检测");
+                }
+                SetCoalescableTimer(hwnd, TIMER_TICK, TICK_MS, None, 1_000);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            crate::foreground::start_watcher();
+            crate::session::start();
         }
         self.pipe = PipeServer::start(&echo_core::ipc::pipe_name_for_current_user());
         self.tray.set_night(self.is_night(now));
         if !self.tray.add() {
+            #[cfg(windows)]
             echo_core::log_warn!("添加托盘图标失败（Explorer 可能还没启动，等 TaskbarCreated）");
+            #[cfg(target_os = "linux")]
+            echo_core::log_warn!("托盘图标暂不可用（不影响采集）");
         }
 
         // 开机 / daemon 启动事件
+        #[cfg(windows)]
         let boot_ts = now - (unsafe { GetTickCount64() } / 1000) as i64;
+        #[cfg(target_os = "linux")]
+        let boot_ts = crate::win::boot_ts(now);
         let known: Option<i64> = self
             .db
             .meta_get(META_BOOT)
@@ -187,7 +221,8 @@ impl Daemon {
         self.check_welcome(now);
         self.on_ritual_event(SessionEvent::Boot);
         echo_core::log_info!(
-            "daemon 已启动，管道 {}",
+            "daemon 已启动，{} {}",
+            if cfg!(windows) { "管道" } else { "IPC" },
             if self.pipe.is_some() {
                 "就绪"
             } else {
@@ -214,7 +249,7 @@ impl Daemon {
             && self
                 .media_source
                 .as_ref()
-                .is_some_and(|source| idle::idle_exempt(self.last_fg, source))
+                .is_some_and(|source| idle::idle_exempt(&self.last_fg, source))
     }
 
     /// 必须早于前台、键鼠、管道和定时器消息执行，否则唤醒后的首次切窗会先结算睡眠时间。
@@ -326,6 +361,9 @@ impl Daemon {
             format!("Echo · 今天 {}", format_duration(self.today_secs(now)))
         };
         self.tray.set_tip(&tip);
+        // Linux 的 dbusmenu 菜单是异步查询的，需要把最新菜单内容同步给托盘
+        let model = self.menu_model();
+        self.tray.set_menu(&model);
     }
 
     pub fn tick(&mut self) {
@@ -334,9 +372,17 @@ impl Daemon {
         if self.paused_until.is_some_and(|u| now >= u) {
             self.resume(now);
         }
-        let fg = unsafe { GetForegroundWindow() };
-        if self.rec.is_recording() && fg != self.last_fg {
-            self.on_foreground(fg);
+        #[cfg(windows)]
+        {
+            let fg = unsafe { GetForegroundWindow() };
+            if self.rec.is_recording() && fg != self.last_fg {
+                self.on_foreground(fg);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            idle::refresh_media();
+            self.poll_foreground_change();
         }
 
         if self.rec.is_recording() {
@@ -394,18 +440,21 @@ impl Daemon {
         self.rec.set_sleeping(true, cut);
         self.flush(now, now);
         self.tray.remove();
-        unsafe {
-            KillTimer(self.hwnd, TIMER_TICK);
-            KillTimer(self.hwnd, TIMER_UWP);
-            WTSUnRegisterSessionNotification(self.hwnd);
-            if self.display_notify != 0 {
-                UnregisterPowerSettingNotification(self.display_notify);
+        #[cfg(windows)]
+        {
+            unsafe {
+                KillTimer(self.hwnd, TIMER_TICK);
+                KillTimer(self.hwnd, TIMER_UWP);
+                WTSUnRegisterSessionNotification(self.hwnd);
+                if self.display_notify != 0 {
+                    UnregisterPowerSettingNotification(self.display_notify);
+                }
+                if self.suspend_notify != 0 {
+                    UnregisterSuspendResumeNotification(self.suspend_notify);
+                }
             }
-            if self.suspend_notify != 0 {
-                UnregisterSuspendResumeNotification(self.suspend_notify);
-            }
+            self.hook = None;
         }
-        self.hook = None;
         echo_core::log_info!("daemon 退出（{kind:?}）");
     }
 }

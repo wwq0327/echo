@@ -5,6 +5,7 @@
 
 # 打包输出
 /dist/
+/build/
 installer/*.isl
 
 # 生图日志

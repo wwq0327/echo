@@ -3,7 +3,7 @@
 //! 启动顺序：日志 → 单实例 → 配置 / 窗口位置 → 选后端（winit 属性钩子）→ 注册字体 →
 //! 创建窗口对象 → 主题 → 各页面 setup → 子类化钩子 → 显示 → 事件循环 → 保存窗口位置。
 
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod card;
@@ -11,6 +11,10 @@ mod clock;
 mod fonts;
 mod ipc_client;
 mod pages;
+#[cfg(windows)]
+mod placement;
+#[cfg(target_os = "linux")]
+#[path = "linux/placement.rs"]
 mod placement;
 mod protocol;
 mod single_instance;
@@ -19,9 +23,19 @@ mod snapshot;
 mod theme;
 mod ui_state;
 mod update;
+#[cfg(windows)]
+mod window;
+#[cfg(target_os = "linux")]
+#[path = "linux/window.rs"]
 mod window;
 
 use slint::ComponentHandle;
+
+/// 后台记录程序的文件名：Windows 是安装目录里的 `EchoDaemon.exe`，Linux 是同目录的 `echo-daemon`。
+#[cfg(windows)]
+pub(crate) const DAEMON_BIN: &str = "EchoDaemon.exe";
+#[cfg(target_os = "linux")]
+pub(crate) const DAEMON_BIN: &str = "echo-daemon";
 
 /// slint-build 生成的代码（AppWindow 以及 Theme / Router / Chrome / `<Page>Data` 等全局）。
 #[allow(clippy::todo, reason = "生成代码里有 todo!()，不是我们写的")]

@@ -12,6 +12,7 @@ pub mod page;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 
 use echo_core::config::Config;
@@ -23,12 +24,18 @@ pub const ARG: &str = "--update-check";
 /// 安装包体积上限（防止异常响应把磁盘写满）。
 const MAX_INSTALLER: u64 = 200 * 1024 * 1024;
 
-/// 是否安装版（Inno Setup 会在安装目录放卸载程序）。
+/// 是否安装版（Inno Setup 会在安装目录放卸载程序）。Linux 版暂不提供自动安装。
+#[cfg(windows)]
 pub fn is_installed() -> bool {
     std::env::current_exe()
         .ok()
         .and_then(|p| Some(p.parent()?.join("unins000.exe")))
         .is_some_and(|p| p.exists())
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_installed() -> bool {
+    false
 }
 
 /// 请求 GitHub，返回比当前版本新的正式版。成功时更新 `update.json` 的检查时间。
@@ -104,6 +111,7 @@ pub fn download(rel: &Release, progress: &mut dyn FnMut(u64, u64)) -> io::Result
 }
 
 /// 运行安装包。`interactive`：显示进度（/SILENT）并在装完后重新打开界面；否则完全静默。
+#[cfg(windows)]
 pub fn launch_installer(path: &Path, interactive: bool) -> io::Result<()> {
     let mut cmd = Command::new(path);
     cmd.arg(if interactive {
@@ -116,6 +124,12 @@ pub fn launch_installer(path: &Path, interactive: bool) -> io::Result<()> {
         cmd.arg("/relaunch=1");
     }
     cmd.spawn().map(drop)
+}
+
+/// Linux：安装包是 Windows 的 .exe，暂不支持自动安装。
+#[cfg(target_os = "linux")]
+pub fn launch_installer(_path: &Path, _interactive: bool) -> io::Result<()> {
+    Err(io::Error::other("Linux 版暂不支持自动安装，请从 GitHub Releases 手动更新"))
 }
 
 fn now_unix() -> i64 {

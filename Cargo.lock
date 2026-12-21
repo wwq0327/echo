@@ -1070,6 +1070,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 name = "echo-core"
 version = "0.2.1"
 dependencies = [
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1083,8 +1084,12 @@ version = "0.2.1"
 dependencies = [
  "echo-core",
  "embed-resource",
+ "libc",
+ "png",
+ "serde",
  "windows 0.101.0",
  "windows-sys 0.101.0",
+ "zbus",
 ]
 
 [[package]]
@@ -1093,6 +1098,7 @@ version = "0.2.1"
 dependencies = [
  "echo-core",
  "embed-resource",
+ "libc",
  "png",
  "serde",
  "sha2",
@@ -1101,6 +1107,7 @@ dependencies = [
  "time",
  "toml",
  "windows-sys 0.101.0",
+ "zbus",
 ]
 
 [[package]]

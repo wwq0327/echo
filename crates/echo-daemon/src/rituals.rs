@@ -14,6 +14,7 @@ use echo_core::reminder::copy::Message;
 use echo_core::reminder::ritual::{
     self, MorningCard, RITUAL_MORNING, Ritual, SessionEvent, WrapUpCard,
 };
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 use crate::app::Daemon;
@@ -30,7 +31,10 @@ pub fn launch_card(kind: CardKind, args: &[String]) -> bool {
         return false;
     };
     // 让卡片小窗能拿到前台
-    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    #[cfg(windows)]
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY)
+    };
     let mut params = vec!["--card", kind.as_arg()];
     params.extend(args.iter().map(String::as_str));
     match crate::security::spawn_ui(&exe, &params) {

@@ -23,6 +23,19 @@
 
 要求 Windows 10 1903+ / Windows 11。升级直接覆盖安装，数据保留；卸载时可选择是否删除记录。
 
+### Linux（Ubuntu 26.04 / Wayland）
+
+Linux 版代码位于本 fork，支持 GNOME Shell 45–50（Wayland）。当前尚未提供预编译安装包，可在本机构建 `.deb` 并安装：
+
+```bash
+./linux/build-deb.sh                    # 生成 dist/echo_<版本>_amd64.deb
+sudo apt install ./dist/echo_*_amd64.deb   # 系统级安装
+# 或免 root 安装到当前用户 ~/.local：
+./linux/install-user.sh dist/echo_*_amd64.deb
+```
+
+安装后重新登录 GNOME 会话以加载前台追踪扩展 `echo-focus@local`；键鼠计数需执行 `sudo usermod -aG input $USER` 后重新登录。详见 [docs/LINUX-PORT.md](docs/LINUX-PORT.md)。
+
 ## 界面截图
 
 <picture>

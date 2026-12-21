@@ -5,25 +5,33 @@ use echo_core::daytime::{self, TimeZone};
 use echo_core::ipc::{DaemonStatus, PROTOCOL_VERSION, PauseFor, Request, Response};
 use echo_core::model::SysEventKind;
 use echo_core::reminder::ritual::SessionEvent;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
     PBT_APMSUSPEND, PostQuitMessage, SetTimer, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
-use crate::app::{Daemon, META_PAUSE, TIMER_UWP};
-use crate::appinfo::{self, file_name};
+#[cfg(windows)]
+use crate::app::TIMER_UWP;
+use crate::app::{Daemon, META_PAUSE};
+use crate::appinfo::file_name;
+#[cfg(windows)]
 use crate::foreground::{self, Target};
 use crate::tray::{self, MenuModel, format_duration};
 use crate::win::{now_unix, sibling_exe};
 
+#[cfg(windows)]
 const UWP_RETRY_MS: u32 = 700;
+#[cfg(windows)]
 const UWP_MAX_RETRIES: u32 = 3;
 
 /// 仅解析本会话的显示器状态。0 关闭，1 开启，2 调暗。
 ///
 /// # Safety
 /// 非空 lp 必须是 PBT_POWERSETTINGCHANGE 消息中仍有效的 POWERBROADCAST_SETTING 指针。
+#[cfg(windows)]
 pub unsafe fn display_off(lp: isize) -> Option<bool> {
     use windows_sys::Win32::System::{
         Power::POWERBROADCAST_SETTING, SystemServices::GUID_SESSION_DISPLAY_STATUS,
@@ -50,12 +58,14 @@ pub unsafe fn display_off(lp: isize) -> Option<bool> {
 impl Daemon {
     // ------------------------------------------------------------ 前台
 
+    #[cfg(windows)]
     pub fn sync_foreground(&mut self) {
         self.on_foreground(unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
         });
     }
 
+    #[cfg(windows)]
     pub fn on_foreground(&mut self, hwnd: HWND) {
         self.media_source = None;
         if !self.rec.is_recording() {
@@ -94,6 +104,7 @@ impl Daemon {
         }
     }
 
+    #[cfg(windows)]
     pub fn on_uwp_retry(&mut self) {
         unsafe { KillTimer(self.hwnd, TIMER_UWP) };
         let hwnd = self.last_fg;
@@ -102,6 +113,7 @@ impl Daemon {
         }
     }
 
+    #[cfg(windows)]
     fn stop_uwp_retry(&mut self) {
         if self.uwp_retries > 0 {
             self.uwp_retries = 0;
@@ -109,6 +121,7 @@ impl Daemon {
         }
     }
 
+    #[cfg(windows)]
     fn set_app_path(&mut self, path: &str, now: i64) -> bool {
         let name = file_name(path);
         // 锁屏界面不算使用某个应用
@@ -138,63 +151,64 @@ impl Daemon {
 
     // ------------------------------------------------------------ 会话 / 电源
 
+    #[cfg(windows)]
     pub fn on_session_change(&mut self, code: u32) {
-        let now = now_unix();
         match code {
-            WTS_SESSION_LOCK => {
-                self.rec.push_event(SysEventKind::Lock, now);
-                let cut = self.commit_point(now);
-                self.rec.set_locked(true, cut);
-                self.input.reset();
-                self.flush(now, now);
-                self.run_reminders(now);
-                self.on_ritual_event(SessionEvent::Lock);
-            }
-            WTS_SESSION_UNLOCK => {
-                self.rec.push_event(SysEventKind::Unlock, now);
-                self.input.reset();
-                self.rec.set_locked(false, now);
-                self.sync_foreground();
-                self.on_ritual_event(SessionEvent::Unlock);
-                self.run_reminders(now);
-            }
+            WTS_SESSION_LOCK => self.handle_lock(),
+            WTS_SESSION_UNLOCK => self.handle_unlock(),
             _ => {}
         }
     }
 
-    pub fn on_display(&mut self, off: bool) {
+    /// 锁屏：结算区间、进入锁定状态、落盘并跑提醒。Windows 与 Linux 共用。
+    pub fn handle_lock(&mut self) {
         let now = now_unix();
-        let cut = if off { self.commit_point(now) } else { now };
-        self.rec.set_display_off(off, cut);
-        if off {
-            self.input.reset();
-            self.flush(now, now);
-        } else {
-            self.sync_foreground();
-        }
+        self.rec.push_event(SysEventKind::Lock, now);
+        let cut = self.commit_point(now);
+        self.rec.set_locked(true, cut);
+        self.input.reset();
+        self.flush(now, now);
+        self.run_reminders(now);
+        self.on_ritual_event(SessionEvent::Lock);
     }
 
-    pub fn on_power(&mut self, event: u32) {
+    /// 解锁：清空输入状态、恢复记录并重新判定前台。
+    pub fn handle_unlock(&mut self) {
         let now = now_unix();
-        match event {
-            PBT_APMSUSPEND if !self.rec.is_sleeping() => {
-                self.rec.push_event(SysEventKind::Sleep, now);
-                let cut = self.commit_point(now);
-                self.rec.set_sleeping(true, cut);
-                self.input.reset();
-                self.flush(now, now);
-            }
-            PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND if self.rec.is_sleeping() => {
-                self.rec.push_event(SysEventKind::Wake, now);
-                self.input.reset();
-                self.rec.set_sleeping(false, now);
-                self.sync_foreground();
-                // 唤醒后多半停在锁屏界面：那就等解锁时再判定早安，免得卡片藏在锁屏后面
-                if !self.rec.is_locked() {
-                    self.on_ritual_event(SessionEvent::Wake);
-                }
-            }
-            _ => {}
+        self.rec.push_event(SysEventKind::Unlock, now);
+        self.input.reset();
+        self.rec.set_locked(false, now);
+        self.sync_foreground();
+        self.on_ritual_event(SessionEvent::Unlock);
+        self.run_reminders(now);
+    }
+
+    /// 进入睡眠：记事件、结算区间、清空输入并落盘。
+    pub fn handle_suspend(&mut self) {
+        if self.rec.is_sleeping() {
+            return;
+        }
+        let now = now_unix();
+        self.rec.push_event(SysEventKind::Sleep, now);
+        let cut = self.commit_point(now);
+        self.rec.set_sleeping(true, cut);
+        self.input.reset();
+        self.flush(now, now);
+    }
+
+    /// 从睡眠唤醒：重新判定前台；若停在锁屏则等解锁再判定早安。
+    pub fn handle_resume(&mut self) {
+        if !self.rec.is_sleeping() {
+            return;
+        }
+        let now = now_unix();
+        self.rec.push_event(SysEventKind::Wake, now);
+        self.input.reset();
+        self.rec.set_sleeping(false, now);
+        self.sync_foreground();
+        // 唤醒后多半停在锁屏界面：那就等解锁时再判定早安，免得卡片藏在锁屏后面
+        if !self.rec.is_locked() {
+            self.on_ritual_event(SessionEvent::Wake);
         }
     }
 
@@ -370,6 +384,7 @@ impl Daemon {
         }
     }
 
+    #[cfg(windows)]
     pub fn on_pipe_event(&mut self, i: usize) {
         let Some(pipe) = self.pipe.as_mut() else {
             return;
@@ -392,8 +407,8 @@ impl Daemon {
     }
 }
 
-/// 启动同目录的 Echo.exe（已在运行时它自己会激活已有窗口）。
 /// 关闭同一安装目录下 Echo.exe 的主窗口和卡片窗口（发 WM_CLOSE，界面进程会正常保存并退出）。
+#[cfg(windows)]
 pub fn close_ui_windows() {
     use windows_sys::Win32::Foundation::{LPARAM, TRUE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -414,7 +429,7 @@ pub fn close_ui_windows() {
             // SAFETY: hwnd 来自 EnumWindows
             unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
             // 只关同一目录下的 Echo.exe（开发版和安装版互不影响）
-            if appinfo::process_path(pid).is_some_and(|p| p.eq_ignore_ascii_case(ui_exe)) {
+            if crate::appinfo::process_path(pid).is_some_and(|p| p.eq_ignore_ascii_case(ui_exe)) {
                 // SAFETY: 异步投递，不等待对方
                 unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
             }
@@ -430,7 +445,14 @@ pub fn close_ui_windows() {
     unsafe { EnumWindows(Some(each), (&raw const exe) as LPARAM) };
 }
 
+/// 关闭界面窗口（Linux：通知 ui socket 退出）。
+#[cfg(target_os = "linux")]
+pub fn close_ui_windows() {
+    crate::ui_socket::close_ui();
+}
+
 /// 后台检查更新：启动 `Echo.exe --update-check`（它自己按 update.json 节流、决定是否安装）。
+#[cfg(windows)]
 pub fn spawn_update_check() {
     let Some(exe) = sibling_exe("Echo.exe").filter(|p| p.exists()) else {
         return;
@@ -441,6 +463,7 @@ pub fn spawn_update_check() {
     }
 }
 
+#[cfg(windows)]
 pub fn open_echo() {
     let Some(exe) = sibling_exe("Echo.exe") else {
         return;
@@ -451,7 +474,32 @@ pub fn open_echo() {
     }
 }
 
-#[cfg(test)]
+/// Linux：界面已在运行就通过 ui socket 唤起，否则启动同目录的 `echo-ui`。
+#[cfg(target_os = "linux")]
+pub fn open_echo() {
+    if crate::ui_socket::send("activate").is_ok() {
+        return;
+    }
+    let Some(exe) = sibling_exe("Echo.exe") else {
+        return;
+    };
+    if let Err(e) = crate::security::spawn_ui(&exe, &[]) {
+        echo_core::log_warn!("启动 echo-ui 失败：{e}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn spawn_update_check() {
+    let Some(exe) = sibling_exe("Echo.exe").filter(|p| p.exists()) else {
+        return;
+    };
+    match crate::security::spawn_ui(&exe, &["--update-check"]) {
+        Ok(_) => echo_core::log_info!("已启动后台检查更新"),
+        Err(e) => echo_core::log_warn!("启动检查更新失败：{e}"),
+    }
+}
+
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;

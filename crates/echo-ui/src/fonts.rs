@@ -17,8 +17,12 @@ include!(concat!(env!("OUT_DIR"), "/embedded_fonts.rs"));
 
 /// 首选字体家族（字体文件里的 typographic family name）。
 pub const PREFERRED_FAMILY: &str = "HarmonyOS Sans SC";
-/// 首选字体不完整时的系统字体。
+/// 首选字体不完整时的系统字体（默认值 / Windows 的回退）。
+#[cfg(windows)]
 pub const FALLBACK_FAMILY: &str = "Microsoft YaHei UI";
+/// 首选字体不完整时的系统字体（Linux 常见中文字体；实际选择见 [`fallback_family`]）。
+#[cfg(target_os = "linux")]
+pub const FALLBACK_FAMILY: &str = "Noto Sans CJK SC";
 /// 首选字体必须具备的字重。
 const REQUIRED_WEIGHTS: [f32; 3] = [400.0, 500.0, 700.0];
 
@@ -48,24 +52,58 @@ pub fn register() -> &'static str {
         }
     }
 
+    drop(collection);
     let family = choose_family(&weights);
-    if family == FALLBACK_FAMILY {
+    if family != PREFERRED_FAMILY {
         echo_core::log_info!(
-            "{PREFERRED_FAMILY} 不完整（需要 Regular / Medium / Bold），界面使用 {FALLBACK_FAMILY}"
+            "{PREFERRED_FAMILY} 不完整（需要 Regular / Medium / Bold），界面使用 {family}"
         );
     }
     family
 }
 
+#[cfg(windows)]
+fn fallback_family() -> &'static str {
+    FALLBACK_FAMILY
+}
+
+/// Linux：在系统已安装的字体里挑一个中文字体。fontique 的集合里包含系统字体，
+/// 常见的 Noto Sans CJK SC（Ubuntu 默认）排在最前。
+#[cfg(target_os = "linux")]
+fn fallback_family() -> &'static str {
+    const CANDIDATES: &[&str] = &[
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "Source Han Sans SC",
+        "Source Han Sans CN",
+        "WenQuanYi Micro Hei",
+        "WenQuanYi Zen Hei",
+        "AR PL UMing CN",
+        "Droid Sans Fallback",
+    ];
+    let mut collection = slint::fontique_011::shared_collection();
+    for &name in CANDIDATES {
+        if collection.family_id(name).is_some() {
+            return name;
+        }
+    }
+    FALLBACK_FAMILY
+}
+
 /// 根据首选家族已注册的字重决定用哪个家族。
 fn choose_family(preferred_weights: &[f32]) -> &'static str {
+    choose_family_with(preferred_weights, fallback_family())
+}
+
+/// 纯函数版本：方便单测（不触碰需要后端的 fontique 集合）。
+fn choose_family_with(preferred_weights: &[f32], fallback: &'static str) -> &'static str {
     let complete = REQUIRED_WEIGHTS
         .iter()
         .all(|w| preferred_weights.iter().any(|x| (x - w).abs() < 1.0));
     if complete {
         PREFERRED_FAMILY
     } else {
-        FALLBACK_FAMILY
+        fallback
     }
 }
 
@@ -75,10 +113,11 @@ mod tests {
 
     #[test]
     fn needs_all_three_weights() {
-        assert_eq!(choose_family(&[]), FALLBACK_FAMILY);
-        assert_eq!(choose_family(&[400.0]), FALLBACK_FAMILY);
-        assert_eq!(choose_family(&[400.0, 700.0]), FALLBACK_FAMILY);
-        assert_eq!(choose_family(&[700.0, 400.0, 500.0]), PREFERRED_FAMILY);
+        let fallback = FALLBACK_FAMILY;
+        assert_eq!(choose_family_with(&[], fallback), fallback);
+        assert_eq!(choose_family_with(&[400.0], fallback), fallback);
+        assert_eq!(choose_family_with(&[400.0, 700.0], fallback), fallback);
+        assert_eq!(choose_family_with(&[700.0, 400.0, 500.0], fallback), PREFERRED_FAMILY);
     }
 
     #[test]

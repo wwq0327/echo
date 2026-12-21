@@ -4,18 +4,16 @@
 
 use echo_core::config::{AccentPreset, Appearance, ThemeMode};
 use slint::ComponentHandle;
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
-};
 
-use crate::window::{self, wide};
+use crate::window;
 use crate::{AppWindow, Theme};
 
-/// 系统「应用」是否使用深色模式（注册表 `AppsUseLightTheme == 0`）。读不到时按浅色。
+/// 系统「应用」是否使用深色模式。读不到时按浅色。
+#[cfg(windows)]
 pub fn system_prefers_dark() -> bool {
-    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    let name = wide("AppsUseLightTheme");
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let key = window::wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = window::wide("AppsUseLightTheme");
     let mut value: u32 = 1;
     let mut size = size_of::<u32>() as u32;
     // SAFETY: 输出缓冲区为 4 字节 DWORD，大小已告知
@@ -34,13 +32,78 @@ pub fn system_prefers_dark() -> bool {
 }
 
 /// 系统关闭了「动画效果」（设置 → 辅助功能 → 视觉效果）时返回 true。
+#[cfg(windows)]
 pub fn system_reduce_motion() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
     let mut enabled: i32 = 1;
     // SAFETY: SPI_GETCLIENTAREAANIMATION 写入一个 BOOL
     let ok = unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0)
     };
     ok != 0 && enabled == 0
+}
+
+/// Linux：优先问 XDG Desktop Portal（`org.freedesktop.appearance` 的 `color-scheme`：
+/// 1 = 偏好深色，2 = 偏好浅色，0 = 无偏好），没有 portal 时退回 gsettings。
+#[cfg(target_os = "linux")]
+fn gsettings_get(schema: &str, key: &str) -> Option<String> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn portal_color_scheme() -> Option<u32> {
+    fn as_u32(v: &zbus::zvariant::Value<'_>) -> Option<u32> {
+        use zbus::zvariant::Value;
+        match v {
+            Value::U32(n) => Some(*n),
+            Value::I32(n) => u32::try_from(*n).ok(),
+            Value::U8(n) => Some(u32::from(*n)),
+            Value::U16(n) => Some(u32::from(*n)),
+            Value::Value(inner) => as_u32(inner),
+            _ => None,
+        }
+    }
+    let conn = zbus::blocking::Connection::session().ok()?;
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "ReadOne",
+            &("org.freedesktop.appearance", "color-scheme"),
+        )
+        .ok()?;
+    let body = reply.body();
+    let val: zbus::zvariant::OwnedValue = body.deserialize().ok()?;
+    as_u32(&val)
+}
+
+#[cfg(target_os = "linux")]
+pub fn system_prefers_dark() -> bool {
+    if let Some(scheme) = portal_color_scheme() {
+        match scheme {
+            1 => return true,
+            2 => return false,
+            _ => {}
+        }
+    }
+    gsettings_get("org.gnome.desktop.interface", "color-scheme")
+        .is_some_and(|s| s.contains("prefer-dark"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn system_reduce_motion() -> bool {
+    gsettings_get("org.gnome.desktop.interface", "enable-animations")
+        .is_some_and(|s| s == "false")
 }
 
 pub fn resolve_dark(mode: ThemeMode) -> bool {

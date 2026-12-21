@@ -132,6 +132,9 @@ impl Tray {
             self.modify();
         }
     }
+
+    /// Linux 的 dbusmenu 需要缓存最新菜单内容；Windows 弹菜单时实时生成，这里忽略。
+    pub fn set_menu(&mut self, _model: &MenuModel) {}
 }
 
 impl Drop for Tray {

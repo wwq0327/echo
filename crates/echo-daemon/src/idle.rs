@@ -120,7 +120,8 @@ fn fullscreen(hwnd: HWND) -> bool {
     rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
 }
 
-pub fn idle_exempt(hwnd: HWND, foreground: &Source) -> bool {
+pub fn idle_exempt(hwnd: &HWND, foreground: &Source) -> bool {
+    let hwnd = *hwnd;
     if hwnd.is_null()
         || unsafe {
             hwnd != GetForegroundWindow() || hwnd == GetShellWindow() || IsIconic(hwnd) != 0

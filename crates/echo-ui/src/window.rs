@@ -89,6 +89,35 @@ pub fn hwnd() -> Option<HWND> {
     (!h.is_null()).then_some(h)
 }
 
+/// 主进程同目录下的可执行文件（如 `EchoDaemon.exe`）。
+pub fn sibling_exe(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(name))
+}
+
+/// 主窗口可见且没有最小化（主页自动刷新用）。
+pub fn window_visible() -> bool {
+    match hwnd() {
+        // SAFETY: 只读窗口状态，句柄失效时返回 0
+        Some(h) => unsafe { IsWindowVisible(h) != 0 && IsIconic(h) == 0 },
+        None => false,
+    }
+}
+
+/// 用系统默认程序打开 URL。
+pub fn open_url(url: &str) {
+    if let Err(e) = std::process::Command::new("explorer.exe").arg(url).spawn() {
+        echo_core::log_warn!("打开链接失败：{e}");
+    }
+}
+
+/// 打开资源管理器到指定目录。
+pub fn open_dir(path: &std::path::Path) {
+    if let Err(e) = std::process::Command::new("explorer.exe").arg(path).spawn() {
+        echo_core::log_warn!("打开目录失败：{e}");
+    }
+}
+
 /// 在创建 Slint 窗口之前调用：记下启动位置，装 CBT 钩子。
 pub fn prepare(p: Placement) {
     STATE.with(|s| {

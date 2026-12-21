@@ -1,9 +1,10 @@
-//! 数据目录：默认 `%LOCALAPPDATA%\Echo`，可用环境变量 `ECHO_DATA_DIR` 覆盖（测试用）。
+//! 数据目录：Windows 默认 `%LOCALAPPDATA%\Echo`，Linux 默认 `$XDG_DATA_HOME/Echo`（缺省 `~/.local/share/Echo`）；
+//! 可用环境变量 `ECHO_DATA_DIR` 覆盖（测试用）。
 //!
 //! ```text
-//! <data_dir>\echo.db
-//! <data_dir>\config.toml
-//! <data_dir>\logs\
+//! <data_dir>/echo.db
+//! <data_dir>/config.toml
+//! <data_dir>/logs/
 //! ```
 
 use std::io;
@@ -21,12 +22,34 @@ pub fn data_dir() -> io::Result<PathBuf> {
     if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    match std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        Some(base) => Ok(PathBuf::from(base).join("Echo")),
-        None => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "环境变量 LOCALAPPDATA 不存在",
-        )),
+    #[cfg(windows)]
+    {
+        match std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            Some(base) => Ok(PathBuf::from(base).join("Echo")),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "环境变量 LOCALAPPDATA 不存在",
+            )),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // XDG Base Directory：$XDG_DATA_HOME 缺省为 ~/.local/share
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            });
+        match base {
+            Some(base) => Ok(base.join("Echo")),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "环境变量 XDG_DATA_HOME 与 HOME 都不存在",
+            )),
+        }
     }
 }
 

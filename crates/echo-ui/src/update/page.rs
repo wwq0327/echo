@@ -62,7 +62,7 @@ pub fn setup(ui: &AppWindow, ctx: &Rc<AppCtx>) {
             .map(|r| r.page_url)
             .filter(|u| u.starts_with("https://github.com/"))
             .unwrap_or_else(|| update::RELEASES_PAGE.to_owned());
-        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+        crate::window::open_url(&url);
     });
 
     let weak = ui.as_weak();

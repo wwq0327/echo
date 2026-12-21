@@ -29,9 +29,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// 单行最大长度，读端超过就断开，防止异常数据撑爆内存。
 pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 
+#[cfg(windows)]
 const PIPE_PREFIX: &str = r"\\.\pipe\Echo.";
 
 /// 指定用户的管道名。用户名里管道名不允许的字符（`\`）和非 ASCII 可见字符替换成 `_`。
+#[cfg(windows)]
 pub fn pipe_name(user: &str) -> String {
     let user: String = user
         .chars()
@@ -53,6 +55,7 @@ pub fn pipe_name(user: &str) -> String {
 
 /// 当前用户的管道名（读取 `USERDOMAIN` + `USERNAME` 环境变量）。
 /// 设了 `ECHO_DATA_DIR` 时带上 [`crate::paths::instance_suffix`]，独立数据目录不会连到正式的 daemon。
+#[cfg(windows)]
 pub fn pipe_name_for_current_user() -> String {
     let user = std::env::var("USERNAME").unwrap_or_default();
     let name = match std::env::var("USERDOMAIN") {
@@ -60,6 +63,60 @@ pub fn pipe_name_for_current_user() -> String {
         _ => pipe_name(&user),
     };
     name + &crate::paths::instance_suffix()
+}
+
+/// Linux 下进程间通信用 Unix domain socket：daemon 的监听地址。
+///
+/// 目录优先 `$XDG_RUNTIME_DIR/echo`（0700），否则 `/tmp/echo-<uid>`（0700）；
+/// 文件名带 [`crate::paths::instance_suffix`]，独立数据目录不会连到正式实例。
+#[cfg(unix)]
+pub fn daemon_socket_for_current_user() -> String {
+    runtime_dir()
+        .join(format!("daemon{}.sock", crate::paths::instance_suffix()))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// 界面进程的单实例激活 socket（同一时刻只有一个主窗口）。
+#[cfg(unix)]
+pub fn ui_socket_for_current_user() -> String {
+    runtime_dir()
+        .join(format!("ui{}.sock", crate::paths::instance_suffix()))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// 单实例锁文件（flock）。`kind`：`daemon` / `ui` / `card` / `updater`。
+#[cfg(unix)]
+pub fn lock_path_for_current_user(kind: &str) -> std::path::PathBuf {
+    runtime_dir().join(format!("{kind}{}.lock", crate::paths::instance_suffix()))
+}
+
+/// 当前用户的运行时目录（不保证存在，需要时调用 [`ensure_runtime_dir`]）。
+#[cfg(unix)]
+pub fn runtime_dir() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(dir).join("echo");
+    }
+    // SAFETY: getuid 总是成功且无副作用
+    let uid = unsafe { libc::getuid() };
+    std::path::PathBuf::from(format!("/tmp/echo-{uid}"))
+}
+
+/// 创建运行时目录并确保权限为 0700。
+#[cfg(unix)]
+pub fn ensure_runtime_dir() -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = runtime_dir();
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+/// 当前用户的 daemon 地址：Windows 是命名管道，Linux 是 Unix domain socket 路径。
+#[cfg(unix)]
+pub fn pipe_name_for_current_user() -> String {
+    daemon_socket_for_current_user()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +308,7 @@ mod tests {
     use time::macros::date;
 
     #[test]
+    #[cfg(windows)]
     fn pipe_name_is_per_user_and_sanitized() {
         assert_eq!(pipe_name("alice"), r"\\.\pipe\Echo.alice");
         assert_eq!(
@@ -527,4 +585,14 @@ mod tests {
         assert_eq!(s.week[0].secs, 50);
         assert_eq!(s.week[1].secs, 600);
     }
+    #[cfg(unix)]
+    #[test]
+    fn unix_endpoint_names_are_private_and_per_instance() {
+        let p = pipe_name_for_current_user();
+        assert!(p.ends_with(".sock"), "p={p}");
+        assert!(p.contains("/echo/"), "p={p}");
+        assert!(ui_socket_for_current_user().ends_with(".sock"));
+        assert!(lock_path_for_current_user("daemon").to_string_lossy().ends_with(".lock"));
+    }
+
 }

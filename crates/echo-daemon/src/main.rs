@@ -1,35 +1,104 @@
-//! EchoDaemon.exe：后台采集、托盘与提醒。
+//! echo-daemon：后台采集、托盘与提醒。
 //!
 //! 命令行：
 //! - 无参数：启动（已有实例在运行时直接退出）；
-//! - `--quit`：通过命名管道让正在运行的实例落盘并退出（最多等 5 秒），然后自己退出；
-//! - `--replace`：先让正在运行的实例退出，再由本进程接管（用于以管理员身份重启）。
+//! - `--quit`：让正在运行的实例落盘并退出（最多等 5 秒），然后自己退出；
+//! - `--replace`：先让正在运行的实例退出，再由本进程接管（Windows 用于以管理员身份重启）。
 //!
-//! 单线程：一个隐藏的普通顶层窗口（不用 HWND_MESSAGE，否则收不到 WM_POWERBROADCAST、TaskbarCreated 等广播）
-//! + `MsgWaitForMultipleObjectsEx` 同时等窗口消息和命名管道事件。
-#![windows_subsystem = "windows"]
+//! Windows：隐藏顶层窗口 + `MsgWaitForMultipleObjectsEx` 同时等窗口消息和命名管道事件。
+//! Linux：`poll(2)` 同时等事件队列唤醒 fd、Unix socket IPC 监听和 `/dev/input/event*`，入口在 `linux/run.rs`。
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
-mod appinfo;
-mod client;
 mod counts;
-mod dnd;
 mod events;
-mod foreground;
-mod idle;
-mod input;
 mod keys;
-mod pipe;
 mod png;
 mod recorder;
 mod rituals;
 mod scheduler;
+mod toast_common;
+
+#[cfg(windows)]
+mod appinfo;
+#[cfg(windows)]
+mod client;
+#[cfg(windows)]
+mod dnd;
+#[cfg(windows)]
+mod foreground;
+#[cfg(windows)]
+mod idle;
+#[cfg(windows)]
+mod input;
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
 mod security;
+#[cfg(windows)]
 mod toast;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
 mod tz;
+#[cfg(windows)]
 mod win;
 
+#[cfg(target_os = "linux")]
+#[path = "linux/appinfo.rs"]
+mod appinfo;
+#[cfg(target_os = "linux")]
+#[path = "linux/client.rs"]
+mod client;
+#[cfg(target_os = "linux")]
+#[path = "linux/dnd.rs"]
+mod dnd;
+#[cfg(target_os = "linux")]
+#[path = "linux/events.rs"]
+mod linux_events;
+#[cfg(target_os = "linux")]
+#[path = "linux/foreground.rs"]
+mod foreground;
+#[cfg(target_os = "linux")]
+#[path = "linux/idle.rs"]
+mod idle;
+#[cfg(target_os = "linux")]
+#[path = "linux/input.rs"]
+mod input;
+#[cfg(target_os = "linux")]
+#[path = "linux/pipe.rs"]
+mod pipe;
+#[cfg(target_os = "linux")]
+#[path = "linux/queue.rs"]
+mod queue;
+#[cfg(target_os = "linux")]
+#[path = "linux/run.rs"]
+mod linux_run;
+#[cfg(target_os = "linux")]
+#[path = "linux/security.rs"]
+mod security;
+#[cfg(target_os = "linux")]
+#[path = "linux/session.rs"]
+mod session;
+#[cfg(target_os = "linux")]
+#[path = "linux/toast.rs"]
+mod toast;
+#[cfg(target_os = "linux")]
+#[path = "linux/tray.rs"]
+mod tray;
+#[cfg(target_os = "linux")]
+#[path = "linux/tz.rs"]
+mod tz;
+#[cfg(target_os = "linux")]
+#[path = "linux/ui_socket.rs"]
+mod ui_socket;
+#[cfg(target_os = "linux")]
+#[path = "linux/win.rs"]
+mod win;
+
+#[cfg(windows)]
+mod windows_main {
+use super::*;
 use std::cell::RefCell;
 
 use echo_core::config::Config;
@@ -335,4 +404,16 @@ fn on_tray(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
         }
         _ => {}
     }
+}
+
+}
+
+#[cfg(windows)]
+fn main() {
+    windows_main::main();
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    linux_run::main();
 }
