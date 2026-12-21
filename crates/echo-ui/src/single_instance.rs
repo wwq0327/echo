@@ -86,7 +86,7 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use std::fs::{File, OpenOptions};
-    use std::io::{self, BufRead, BufReader, Write};
+    use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::UnixStream;
@@ -106,15 +106,24 @@ mod imp {
         }
     }
 
-    /// Windows 的 Mutex 名 → 锁文件名。
-    fn lock_kind(base: &str) -> &'static str {
+    /// Windows 的 Mutex 名 → 锁文件名。已知实例共用固定名字，未知名字用哈希得到独立锁文件，
+    /// 避免不同进程/测试互相抢同一把锁。
+    pub(super) fn lock_kind(base: &str) -> String {
         let lower = base.to_ascii_lowercase();
         if lower.contains("updater") {
-            "updater"
+            "updater".into()
         } else if lower.contains("card") {
-            "card"
+            "card".into()
+        } else if lower == MUTEX_NAME.to_ascii_lowercase() {
+            "ui".into()
         } else {
-            "ui"
+            // FNV-1a 64-bit：稳定、无额外依赖
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for byte in base.as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            format!("named-{hash:016x}")
         }
     }
 
@@ -129,8 +138,8 @@ mod imp {
 
     pub fn acquire_named(base: &str) -> Option<InstanceGuard> {
         let _ = echo_core::ipc::ensure_runtime_dir();
-        let path = echo_core::ipc::lock_path_for_current_user(lock_kind(base));
-        let file = OpenOptions::new()
+        let path = echo_core::ipc::lock_path_for_current_user(&lock_kind(base));
+        let mut file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
@@ -141,8 +150,10 @@ mod imp {
         // SAFETY: file 的 fd 有效；LOCK_NB 不阻塞
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc == 0 {
-            // 记下持锁进程号，方便排查
-            let _ = (&file).write_all(format!("{}\n", std::process::id()).as_bytes());
+            // 记下持锁进程号，方便排查（先截断，避免旧内容残留）
+            let _ = file.set_len(0);
+            let _ = file.seek(SeekFrom::Start(0));
+            let _ = file.write_all(format!("{}\n", std::process::id()).as_bytes());
             Some(InstanceGuard(file))
         } else {
             None
@@ -186,6 +197,21 @@ pub use imp::send_ui_command;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unknown_lock_names_do_not_share_ui_lock() {
+        use super::imp;
+        assert_eq!(imp::lock_kind(r"Local\Echo.UI"), "ui");
+        assert_eq!(imp::lock_kind(r"Local\Echo.UI.Card"), "card");
+        assert_eq!(imp::lock_kind(r"Local\Echo.Updater"), "updater");
+        let a = imp::lock_kind(r"Local\Echo.UI.test-a");
+        let b = imp::lock_kind(r"Local\Echo.UI.test-b");
+        assert_ne!(a, "ui");
+        assert_ne!(b, "ui");
+        assert_ne!(a, b);
+        assert_eq!(a, imp::lock_kind(r"Local\Echo.UI.test-a"));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
