@@ -35,13 +35,10 @@ impl Daemon {
     }
 
     fn on_focus(&mut self, fg: FocusInfo) {
-        let same_app = fg.pid == self.last_fg.pid
-            && fg.app_id == self.last_fg.app_id
-            && fg.wm_class == self.last_fg.wm_class;
+        // 不能因为「还是同一个焦点」就早退：暂停/锁屏/挂起/重置数据/重载配置
+        // 都会把 Recorder 的 fg_app 清空，恢复后需要在同一个窗口上重新 set_foreground。
+        // 重复设置同一应用不会切分区间（Recorder::reconcile 只在 app 变化时结算）。
         self.last_fg = fg.clone();
-        if same_app {
-            return;
-        }
         self.media_source = None;
         if !self.rec.is_recording() {
             return;
@@ -142,5 +139,42 @@ impl Daemon {
                 None => false,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use echo_core::config::Config;
+    use echo_core::Db;
+    use std::path::PathBuf;
+
+    #[test]
+    fn same_focus_after_resume_restores_foreground() {
+        let mut daemon = Daemon::new(
+            FocusInfo::default(),
+            Db::open_in_memory().unwrap(),
+            Config::default(),
+            PathBuf::from("/nonexistent/echo-config.toml"),
+        );
+        let fg = FocusInfo {
+            app_id: "echo-test".into(),
+            pid: std::process::id(),
+            wm_class: "echo-test".into(),
+            fullscreen: false,
+        };
+        daemon.on_focus(fg.clone());
+        assert!(daemon.rec.current_app().is_some());
+
+        let now = now_unix();
+        daemon.rec.set_paused(true, now);
+        assert!(daemon.rec.current_app().is_none());
+        daemon.rec.set_paused(false, now);
+        // 恢复时焦点没有变化：仍应重新绑定当前前台应用
+        daemon.on_focus(fg);
+        assert!(
+            daemon.rec.current_app().is_some(),
+            "恢复后在同一个窗口上必须继续统计前台应用"
+        );
     }
 }
