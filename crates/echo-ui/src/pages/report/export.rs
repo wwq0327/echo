@@ -294,7 +294,9 @@ mod linux {
     /// 打开文件所在目录。
     pub fn reveal(path: &Path) {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        if let Err(e) = Command::new("xdg-open").arg(dir).spawn() {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(dir);
+        if let Err(e) = echo_core::process::spawn_detached(&mut cmd) {
             echo_core::log_warn!("打开所在文件夹失败：{e}");
         }
     }

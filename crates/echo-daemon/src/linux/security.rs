@@ -10,11 +10,10 @@ pub fn is_elevated() -> bool {
 
 /// 启动界面进程（不等待、不继承标准输入输出）。
 pub fn spawn_ui(exe: &Path, args: &[&str]) -> io::Result<()> {
-    Command::new(exe)
-        .args(args)
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+        .stderr(Stdio::null());
+    echo_core::process::spawn_detached(&mut cmd)
 }

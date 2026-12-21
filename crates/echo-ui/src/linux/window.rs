@@ -66,14 +66,18 @@ pub fn window_visible() -> bool {
 
 /// 用系统默认程序打开 URL。
 pub fn open_url(url: &str) {
-    if let Err(e) = std::process::Command::new("xdg-open").arg(url).spawn() {
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(url);
+    if let Err(e) = echo_core::process::spawn_detached(&mut cmd) {
         echo_core::log_warn!("打开链接失败：{e}");
     }
 }
 
 /// 用系统文件管理器打开目录。
 pub fn open_dir(path: &std::path::Path) {
-    if let Err(e) = std::process::Command::new("xdg-open").arg(path).spawn() {
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(path);
+    if let Err(e) = echo_core::process::spawn_detached(&mut cmd) {
         echo_core::log_warn!("打开目录失败：{e}");
     }
 }

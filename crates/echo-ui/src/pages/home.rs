@@ -171,8 +171,11 @@ impl HomeState {
     fn start_daemon(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
         let path = std::env::current_exe().map(|exe| exe.with_file_name(crate::DAEMON_BIN));
-        match path.and_then(|p| std::process::Command::new(p).spawn()) {
-            Ok(_) => {
+        let result = path.and_then(|p| {
+            echo_core::process::spawn_detached(&mut std::process::Command::new(p))
+        });
+        match result {
+            Ok(()) => {
                 echo_core::log_info!("主页：已启动 {}", crate::DAEMON_BIN);
                 ui.global::<HomeData>().set_daemon_starting(true);
                 let weak = Rc::downgrade(self);

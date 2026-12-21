@@ -209,7 +209,9 @@ fn open_page(page: &str) {
             windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
         );
     }
-    if let Err(e) = std::process::Command::new(exe).arg(uri).spawn() {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(uri);
+    if let Err(e) = echo_core::process::spawn_detached(&mut cmd) {
         echo_core::log_warn!("打开主窗口失败：{e}");
     }
 }
